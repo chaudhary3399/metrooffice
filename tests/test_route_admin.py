@@ -1,4 +1,4 @@
-from datetime import time, timedelta
+from datetime import date, time, timedelta
 
 import pytest
 import yaml
@@ -122,6 +122,27 @@ def test_seat_count_prompt_displays_online_total_and_route_picker_has_no_fare(mo
     seat_rows = seats_payload["interactive"]["action"]["sections"][0]["rows"]
     assert seat_rows[0]["description"] == "Online total Rs 81.5"
     assert "Cash fare will be shown in the next step" in seats_payload["interactive"]["body"]["text"]
+
+
+def test_select_time_row_shows_online_price_inline(monkeypatch):
+    payloads = []
+    monkeypatch.setattr(whatsapp, "_post", lambda payload: payloads.append(payload) or payload)
+
+    whatsapp.send_service_list(
+        "919999999991",
+        {"short_name": "Metro → Office"},
+        [{
+            "id": 123,
+            "service_date": date(2026, 10, 18),
+            "service_time": time(9, 0),
+            "online_price": 50,
+            "available_seats": 4,
+        }],
+    )
+
+    row = payloads[0]["interactive"]["action"]["sections"][0]["rows"][0]
+    assert row["title"] == "Oct 18 9AM ₹50"
+    assert "online fare" in row["description"]
 
 
 def test_authenticated_route_admin_api_can_create_edit_and_add_departure(monkeypatch, tmp_path):

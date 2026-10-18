@@ -61,7 +61,6 @@ from .whatsapp import (
     send_route_list,
     send_route_time_list,
     send_service_list,
-    send_seat_count_prompt,
     send_text,
     send_button_message,
     send_quick_template,
@@ -833,18 +832,14 @@ async def receive_message(request: Request, background_tasks: BackgroundTasks):
                     seats = available_seats(route_service_id)
                     if seats:
                         pending = pending_actions.get(from_number, {})
-                        pending_actions[from_number] = {
-                            "action": "choose_seat_count",
-                            "route_service_id": route_service_id,
-                            "phone_to_book": pending.get("target_phone") or from_number,
-                            "passenger_name": pending.get("name") or customer_name,
-                        }
-                        background_tasks.add_task(
-                            send_seat_count_prompt,
+                        _prompt_payment_choice(
                             from_number,
+                            route_service_id,
+                            1,
+                            pending.get("target_phone") or from_number,
+                            pending.get("name") or customer_name,
                             service,
-                            len(seats),
-                            service.get("online_price", service.get("price", 0)),
+                            background_tasks,
                         )
                     else:
                         background_tasks.add_task(

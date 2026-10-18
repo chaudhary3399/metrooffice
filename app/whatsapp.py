@@ -213,7 +213,9 @@ def send_service_list(to: str, route: dict, services: list) -> dict:
     rows = []
     for service in services:
         date_text = service["service_date"].strftime("%b %d")
-        time_text = service["service_time"].strftime("%I:%M %p").lstrip("0")
+        time_text = service["service_time"].strftime("%I%p").lstrip("0")
+        online_price = service.get("online_price", service.get("price", 0)) or 0
+        price_text = f"₹{online_price:g}"
         available = service.get("available_seats")
         seats_text = (
             f"{available} seat{'s' if available != 1 else ''} available"
@@ -223,8 +225,8 @@ def send_service_list(to: str, route: dict, services: list) -> dict:
         rows.append(
             {
                 "id": f"service_{service['id']}",
-                "title": f"{date_text} {time_text}"[:24],
-                "description": f"{route['short_name']} • {seats_text}"[:72],
+                "title": f"{date_text} {time_text} {price_text}"[:24],
+                "description": f"{route['short_name']} • {seats_text} • online fare"[:72],
             }
         )
 
@@ -236,7 +238,7 @@ def send_service_list(to: str, route: dict, services: list) -> dict:
             "type": "list",
             "header": {"type": "text", "text": route["short_name"][:60]},
             "body": {"text": "🕒 Choose an upcoming departure for this route."},
-            "footer": {"text": "Cash or discounted online payment available"},
+            "footer": {"text": "Online fare shown per seat"},
             "action": {
                 "button": "Select Time",
                 "sections": _make_sections(rows, "Available Services")[:1],
