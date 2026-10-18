@@ -143,12 +143,11 @@ def send_route_list(to: str, routes: list, display_name: Optional[str] = None) -
         full_name = route.get("name") or route.get("short_name") or route.get("route_id") or route.get("id") or "Route"
         route_id = route.get("route_id") or route.get("id")
         title = (route.get("short_name") or route.get("name") or route_id or "Route")[:24]
-        price = route.get("price") or 0
         rows.append(
             {
                 "id": f"route_{route_id}",
                 "title": title,
-                "description": f"{full_name[:72]} • Rs {price} per seat"[:72],
+                "description": full_name[:72],
             }
         )
 
@@ -247,9 +246,9 @@ def send_service_list(to: str, route: dict, services: list) -> dict:
     return _post(payload)
 
 
-def send_seat_count_prompt(to: str, service: dict, available_count: int) -> dict:
-    """Ask the user how many seats they want to book and show the total price."""
-    price = service.get("price") or 0
+def send_seat_count_prompt(to: str, service: dict, available_count: int, online_price: Optional[float] = None) -> dict:
+    """Ask how many seats the user wants and show the online fare for each choice."""
+    price = online_price if online_price is not None else service.get("online_price", service.get("price", 0)) or 0
     max_allowed = min(4, available_count)
     seat_rows = []
     for count in range(1, max_allowed + 1):
@@ -258,7 +257,7 @@ def send_seat_count_prompt(to: str, service: dict, available_count: int) -> dict
             {
                 "id": f"seat_count_{service['id']}_{count}",
                 "title": f"{count} seat{'s' if count > 1 else ''}",
-                "description": f"Total Rs {total_price}"[:72],
+                "description": f"Online total Rs {total_price:g}"[:72],
             }
         )
 
@@ -283,7 +282,7 @@ def send_seat_count_prompt(to: str, service: dict, available_count: int) -> dict
             "type": "list",
             "header": {"type": "text", "text": service["short_name"][:60]},
             "body": {
-                "text": f"Total available seats: {available_count}\nPlease choose 1, 2, 3, or 4 seats (max {max_allowed})."
+                "text": f"Total available seats: {available_count}\nOnline fare per seat: Rs {price:g}. Choose how many seats you need. Cash fare will be shown in the next step."
             },
             "footer": {"text": "metrotooffice.in"},
             "action": {

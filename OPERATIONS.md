@@ -13,11 +13,18 @@ If the credentials are not set, admin endpoints return `503` and the dashboard r
 
 ## Daily operations
 
-- **Prepare departures:** Choose the date and click **Generate schedule**. This creates the departures configured in `config/routes.yaml`; it does not change existing saved rides.
-- **Edit a ride:** Select the departure, change its date/time, fare, or driver details, then save. A fare change applies to future bookings; seats already booked retain their original amount. Rescheduling queues a WhatsApp notice for booked passengers.
-- **Cancel a ride:** Select **Cancel ride** and confirm. The ride stops accepting bookings and cancellation notices are queued for booked passengers. This does not issue refunds or rebook anyone; handle those with the customer/payment provider.
-- **Passenger manifest:** Select a ride to see booked seats, passenger name/phone, and payment status. Treat this personal information as confidential and share it only with staff assigned to that ride.
-- **Cash reconciliation:** The dashboard shows cash due, cash collected, and online paid totals. After the driver receives a cash fare, use **Cash received** for that seat. This action is recorded and is safe to repeat.
+- **Choose a route first:** The admin now groups operations by route, then date and departure time.
+- **Edit route settings:** Set the full/short name, cash fare, online fare, seat capacity, and the daily start/end window. Fares for new bookings change; already-booked seat fares remain as booked. Changing a window retains now-out-of-window rides as `inactive`; it does not delete their booking history.
+- **Add a route:** Create a unique route ID, names, fares, capacity, and operating window. Then add one or more departure times before generating/bookings for that route.
+- **Add a departure:** Choose a time inside the selected route's start/end window and date. The departure is added to that route's configured schedule and a ride record is created for the chosen date.
+- **Generate configured times:** This action creates the currently configured departures for all routes on the chosen date. It does not delete or reactivate existing rides.
+- **Edit an individual ride:** Select its departure, change date/time, per-ride cash/online fares, or driver details. A departure-time change is added to the route's configured times. Rescheduling queues a WhatsApp notice for booked passengers.
+- **Activate/deactivate/cancel:** `Inactive` rides remain in the admin schedule but are hidden from WhatsApp booking. Cancelling a ride also queues notices to booked passengers; it does not issue refunds or rebook anyone.
+- **Passenger manifest and cash reconciliation:** Select a departure to see passenger names/phones, seats, payment types, cash due/collected, and online paid totals. Mark cash received seat by seat. Treat this manifest as confidential.
+
+Route settings created/edited in admin are persisted in `data/routes.json` and take precedence over the initial `config/routes.yaml` values. Keep a backup of this file if using the file-backed store.
+
+In WhatsApp, route selection no longer displays fares. After the customer selects a departure, the seat-count step shows the online fare per seat and online totals for each seat-count option. The next payment step displays both the route-configured online fare and cash fare.
 
 WhatsApp outbound reschedule/cancellation messages may fail outside the customer-service window unless an approved template is implemented. A queued notification count is not a delivery receipt. Check provider status and contact customers through an approved channel when necessary.
 

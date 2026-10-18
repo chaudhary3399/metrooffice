@@ -12,7 +12,8 @@ def test_admin_dashboard_requires_credentials_and_serves_page(monkeypatch):
     assert client.get("/site/admin.html").status_code == 404
     response = client.get("/admin", auth=("operations", "test-only-strong-password"))
     assert response.status_code == 200
-    assert "Today’s rides" in response.text
+    assert "Select or add a route" in response.text
+    assert "Cash fare / seat" in response.text
 
 
 def test_admin_api_rejects_wrong_password(monkeypatch):

@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 import fcntl
 import yaml
 
-from .config import DATA_DIR, ROUTES_FILE, SEAT_DIR, BOOKINGS_FILE, CUSTOMERS_FILE, SERVICE_END_HOUR, SERVICE_START_HOUR
+from .config import DATA_DIR, ROUTES_FILE, SEAT_DIR, BOOKINGS_FILE, CUSTOMERS_FILE, SERVICE_END_HOUR, SERVICE_START_HOUR, ONLINE_DISCOUNT_PERCENT, ONLINE_FARE_RUPEES
 from .data_model import (
     BookingRecord,
     ServiceState,
@@ -111,36 +111,88 @@ def normalize_phone_number(phone: str) -> str:
 
 
 def _load_default_routes() -> List[Dict]:
+    route_store = DATA_DIR / "routes.json"
+    if route_store.exists():
+        stored_routes = _read_json(route_store, None)
+        if isinstance(stored_routes, list) and stored_routes:
+            return stored_routes
     if not ROUTES_FILE.exists():
-        return DEFAULT_ROUTES
-    with open(ROUTES_FILE, "r", encoding="utf-8") as handle:
-        data = yaml.safe_load(handle)
-    if isinstance(data, dict):
-        routes = data.get("routes", [])
-        if routes:
-            return routes
-    return DEFAULT_ROUTES
+        routes = DEFAULT_ROUTES
+    else:
+        with open(ROUTES_FILE, "r", encoding="utf-8") as handle:
+            data = yaml.safe_load(handle)
+        routes = data.get("routes", []) if isinstance(data, dict) else []
+        if not routes:
+            routes = DEFAULT_ROUTES
+    normalized = []
+    for original in routes:
+        if not isinstance(original, dict):
+            continue
+        route = dict(original)
+        route["cash_price"] = route.get("cash_price", route.get("price", 0))
+        default_online = ONLINE_FARE_RUPEES or float(route["cash_price"] or 0) * (100 - ONLINE_DISCOUNT_PERCENT) / 100
+        route["online_price"] = route.get("online_price", default_online)
+        normalized.append(route)
+    return normalized
 
 
-def _service_hours_for_route(route: Dict) -> List[time]:
+def _save_routes(routes: List[Dict]) -> None:
+    route_store = DATA_DIR / "routes.json"
+    _ensure_data_dir()
+    temp_path = route_store.with_name(f".{route_store.name}.{os.getpid()}.{get_ident()}.tmp")
+    with open(temp_path, "w", encoding="utf-8") as handle:
+        json.dump(routes, handle, indent=2, sort_keys=True)
+    temp_path.replace(route_store)
+
+
+def _route_time_bounds(route: Dict) -> tuple[time, time]:
+    try:
+        start = time.fromisoformat(str(route.get("service_start_time") or "00:00"))
+        end = time.fromisoformat(str(route.get("service_end_time") or "23:59"))
+    except ValueError:
+        start, end = time(0, 0), time(23, 59)
+    return start, end
+
+
+def _time_is_in_route_window(route: Dict, departure: time) -> bool:
+    start, end = _route_time_bounds(route)
+    return start <= departure <= end
+
+
+def _service_times_for_route(route: Dict) -> List[time]:
+    configured_times = route.get("service_times")
+    if "service_times" in route and isinstance(configured_times, list):
+        parsed = set()
+        for value in configured_times:
+            try:
+                parsed.add(time.fromisoformat(str(value)))
+            except ValueError:
+                continue
+        return sorted(value for value in parsed if _time_is_in_route_window(route, value))
+
     service_entries = route.get("service_hours")
     if isinstance(service_entries, list) and service_entries:
-        hours = []
-        for entry in service_entries:
-            hour = entry.get("hour") if isinstance(entry, dict) else None
-            if isinstance(hour, int) and 0 <= hour <= 23:
-                hours.append(time(hour, 0))
+        hours = {
+            time(entry["hour"], 0)
+            for entry in service_entries
+            if isinstance(entry, dict)
+            and isinstance(entry.get("hour"), int)
+            and 0 <= entry["hour"] <= 23
+        }
         if hours:
-            return hours
+            return sorted(value for value in hours if _time_is_in_route_window(route, value))
 
     total_seats = route.get("total_seats")
     if total_seats is None:
         return []
-    
-    # Use DEFAULT_SERVICE_HOURS if available, otherwise generate range
-    if DEFAULT_SERVICE_HOURS:
-        return [time(entry["hour"], 0) for entry in DEFAULT_SERVICE_HOURS if isinstance(entry, dict) and "hour" in entry]
-    return [time(hour, 0) for hour in range(SERVICE_START_HOUR, SERVICE_END_HOUR + 1)]
+    defaults = [time(entry["hour"], 0) for entry in DEFAULT_SERVICE_HOURS if isinstance(entry, dict) and "hour" in entry]
+    if not defaults:
+        defaults = [time(hour, 0) for hour in range(SERVICE_START_HOUR, SERVICE_END_HOUR + 1)]
+    return sorted(value for value in defaults if _time_is_in_route_window(route, value))
+
+
+def _service_hours_for_route(route: Dict) -> List[time]:
+    return _service_times_for_route(route)
 
 
 def _service_id_for(route_id: str, service_date: date, service_time: time) -> int:
@@ -149,7 +201,7 @@ def _service_id_for(route_id: str, service_date: date, service_time: time) -> in
     return int(digest[:12], 16)
 
 
-def _build_service_snapshot(service_id: int, route_id: str, service_date: date, service_time: time, capacity: int, route_name: str, short_name: str, price: int) -> Dict:
+def _build_service_snapshot(service_id: int, route_id: str, service_date: date, service_time: time, capacity: int, route_name: str, short_name: str, cash_price: float, online_price: float) -> Dict:
     state = ServiceState(
         id=service_id,
         route_id=route_id,
@@ -159,14 +211,17 @@ def _build_service_snapshot(service_id: int, route_id: str, service_date: date, 
         capacity=int(capacity),
         route_name=route_name,
         short_name=short_name,
-        price=int(price),
+        price=float(cash_price),
         driver_id=None,
         driver_name=None,
         driver_phone=None,
         last_driver_reminder_at=None,
         bookings=[],
     )
-    return state.to_dict()
+    snapshot = state.to_dict()
+    snapshot["cash_price"] = float(cash_price)
+    snapshot["online_price"] = float(online_price)
+    return snapshot
 
 
 def _ensure_service_state(
@@ -177,13 +232,14 @@ def _ensure_service_state(
     capacity: int,
     route_name: Optional[str] = None,
     short_name: Optional[str] = None,
-    price: int = 0,
+    price: float = 0,
+    online_price: Optional[float] = None,
 ) -> Dict:
     _ensure_data_dir()
     path = _service_state_path(service_id)
     payload = _read_json(path, None)
     if payload is None:
-        payload = _build_service_snapshot(service_id, route_id, service_date, service_time, capacity, route_name or route_id, short_name or route_id, price)
+        payload = _build_service_snapshot(service_id, route_id, service_date, service_time, capacity, route_name or route_id, short_name or route_id, price, online_price if online_price is not None else price)
         _write_json_atomic(path, payload)
         return payload
 
@@ -193,7 +249,9 @@ def _ensure_service_state(
     payload["capacity"] = int(payload.get("capacity") or capacity)
     payload["route_name"] = payload.get("route_name") or route_name or route_id
     payload["short_name"] = payload.get("short_name") or short_name or route_id
-    payload["price"] = int(payload.get("price") or price)
+    payload["price"] = float(payload.get("price") or price)
+    payload["cash_price"] = float(payload.get("cash_price", payload.get("price", price)))
+    payload["online_price"] = float(payload.get("online_price", online_price if online_price is not None else price))
     payload["status"] = payload.get("status", "active")
     payload["bookings"] = payload.get("bookings", [])
     _write_json_atomic(path, payload)
@@ -220,10 +278,11 @@ def seed_services_for_date(target_date: Optional[date] = None) -> None:
             continue
         route_name = route.get("name") or route_id
         short_name = route.get("short_name") or route_id
-        price = route.get("price") or 0
+        price = route.get("cash_price", route.get("price", 0)) or 0
+        online_price = route.get("online_price", price) or 0
         for service_time in _service_hours_for_route(route):
             service_id = _service_id_for(route_id, target_date, service_time)
-            _ensure_service_state(service_id, route_id, target_date, service_time, capacity, route_name, short_name, price)
+            _ensure_service_state(service_id, route_id, target_date, service_time, capacity, route_name, short_name, price, online_price)
 
 
 def seed_today_services() -> None:
@@ -240,11 +299,20 @@ def get_routes() -> List[Dict]:
         route_id = route.get("route_id") or route.get("id")
         if not route_id:
             continue
+        schedule_times = _service_times_for_route(route)
+        start_time = route.get("service_start_time") or (schedule_times[0].strftime("%H:%M") if schedule_times else "00:00")
+        end_time = route.get("service_end_time") or (schedule_times[-1].strftime("%H:%M") if schedule_times else "23:59")
         normalized.append({
             "route_id": route_id,
             "name": route.get("name") or route.get("short_name") or route_id,
             "short_name": route.get("short_name") or route.get("name") or route_id,
-            "price": route.get("price") or 0,
+            "price": route.get("cash_price", route.get("price", 0)) or 0,
+            "cash_price": route.get("cash_price", route.get("price", 0)) or 0,
+            "online_price": route.get("online_price", route.get("price", 0)) or 0,
+            "total_seats": route.get("total_seats") or 4,
+            "service_start_time": start_time,
+            "service_end_time": end_time,
+            "service_times": [value.strftime("%H:%M") for value in schedule_times],
         })
     return normalized
 
@@ -257,6 +325,10 @@ def get_route(route_id: str) -> Optional[Dict]:
 
 
 def get_route_services(route_id: str) -> List[Dict]:
+    route = next((item for item in _load_default_routes() if str(item.get("id") or item.get("route_id")) == str(route_id)), None)
+    if route is None:
+        return []
+    allowed_times = set(_service_times_for_route(route))
     services = [
         service for service in list_services_for_date(local_today())
         if str(service["route_id"]) == str(route_id)
@@ -264,8 +336,136 @@ def get_route_services(route_id: str) -> List[Dict]:
     return [
         service for service in services
         if service["status"] == "active"
+        and service["service_time"] in allowed_times
         and is_service_upcoming(service["service_date"], service["service_time"])
     ]
+
+
+def create_route(route_data: Dict) -> Dict:
+    routes = _load_default_routes()
+    route_id = str(route_data.get("route_id") or "").strip()
+    name = str(route_data.get("name") or "").strip()
+    if not route_id or not name:
+        raise ValueError("Route ID and route name are required")
+    if any(str(route.get("id") or route.get("route_id")) == route_id for route in routes):
+        raise ValueError("Route ID already exists")
+    route = {
+        "id": route_id,
+        "name": name,
+        "short_name": str(route_data.get("short_name") or name).strip(),
+        "total_seats": int(route_data.get("total_seats", 4)),
+        "cash_price": float(route_data.get("cash_price", 0)),
+        "online_price": float(route_data.get("online_price", 0)),
+        "service_start_time": str(route_data.get("service_start_time", "00:00")),
+        "service_end_time": str(route_data.get("service_end_time", "23:59")),
+        "service_times": [],
+    }
+    if route["total_seats"] < 1:
+        raise ValueError("Seat capacity must be positive")
+    start, end = _route_time_bounds(route)
+    if start > end:
+        raise ValueError("Service start time must not be after the end time")
+    _save_routes([*routes, route])
+    return next(item for item in get_routes() if item["route_id"] == route_id)
+
+
+def update_route(route_id: str, updates: Dict) -> Dict:
+    routes = _load_default_routes()
+    route = next((item for item in routes if str(item.get("id") or item.get("route_id")) == str(route_id)), None)
+    if route is None:
+        raise FileNotFoundError("Route not found")
+    allowed = {"name", "short_name", "cash_price", "online_price", "total_seats", "service_start_time", "service_end_time"}
+    if set(updates) - allowed:
+        raise ValueError("Unsupported route field")
+    changed = dict(route)
+    for key in ("name", "short_name", "service_start_time", "service_end_time"):
+        if key in updates:
+            changed[key] = str(updates[key]).strip()
+    for key in ("cash_price", "online_price"):
+        if key in updates:
+            amount = float(updates[key])
+            if amount < 0:
+                raise ValueError("Fare cannot be negative")
+            changed[key] = amount
+    if "total_seats" in updates:
+        capacity = int(updates["total_seats"])
+        if capacity < 1:
+            raise ValueError("Seat capacity must be positive")
+        changed["total_seats"] = capacity
+    start, end = _route_time_bounds(changed)
+    if start > end:
+        raise ValueError("Service start time must not be after the end time")
+    requested_capacity = int(changed.get("total_seats") or 4)
+    for path in SEAT_DIR.glob("service_*.json"):
+        state = _read_json(path, {})
+        if str(state.get("route_id")) == str(route_id):
+            booked_count = sum(1 for item in state.get("bookings", []) if item.get("status") == "booked")
+            if booked_count > requested_capacity:
+                raise ValueError("Seat capacity cannot be lower than seats already booked")
+    index = routes.index(route)
+    routes[index] = changed
+    _save_routes(routes)
+
+    cash_price = float(changed.get("cash_price", changed.get("price", 0)))
+    online_price = float(changed.get("online_price", changed.get("price", cash_price)))
+    _ensure_data_dir()
+    for path in SEAT_DIR.glob("service_*.json"):
+        state = _read_json(path, {})
+        if str(state.get("route_id")) != str(route_id):
+            continue
+        state["route_name"] = changed.get("name") or route_id
+        state["short_name"] = changed.get("short_name") or state["route_name"]
+        state["capacity"] = requested_capacity
+        state["cash_price"] = cash_price
+        state["online_price"] = online_price
+        state["price"] = cash_price
+        try:
+            saved_time = time.fromisoformat(str(state.get("service_time", "00:00")))
+        except ValueError:
+            saved_time = time(0, 0)
+        if state.get("status") == "active" and not _time_is_in_route_window(changed, saved_time):
+            state["status"] = "inactive"
+        _write_json_atomic(path, state)
+    return next(item for item in get_routes() if item["route_id"] == route_id)
+
+
+def add_route_departure(route_id: str, target_date: date, departure: time) -> Dict:
+    routes = _load_default_routes()
+    route = next((item for item in routes if str(item.get("id") or item.get("route_id")) == str(route_id)), None)
+    if route is None:
+        raise FileNotFoundError("Route not found")
+    if not _time_is_in_route_window(route, departure):
+        raise ValueError("Departure must be within this route's start/end service window")
+    configured_times = sorted(set(_service_times_for_route(route) + [departure]))
+    route["service_times"] = [value.strftime("%H:%M") for value in configured_times]
+    route.pop("service_hours", None)
+    _save_routes(routes)
+    service_id = _service_id_for(route_id, target_date, departure)
+    cash_price = float(route.get("cash_price", route.get("price", 0)))
+    online_price = float(route.get("online_price", route.get("price", cash_price)))
+    _ensure_service_state(
+        service_id, route_id, target_date, departure, int(route.get("total_seats") or 4),
+        route.get("name") or route_id, route.get("short_name") or route_id,
+        cash_price, online_price,
+    )
+    return get_service(service_id) or {}
+
+
+def set_service_status(route_service_id: int, status: str) -> Dict:
+    if status not in {"active", "inactive", "cancelled"}:
+        raise ValueError("Status must be active, inactive, or cancelled")
+    with _service_lock(route_service_id):
+        state = _read_service_state(route_service_id)
+        if state is None:
+            raise FileNotFoundError("Service not found")
+        if status == "active":
+            service_date = date.fromisoformat(state["service_date"])
+            service_time = time.fromisoformat(state["service_time"])
+            if not is_service_upcoming(service_date, service_time):
+                raise ValueError("Only future rides can be activated")
+        state["status"] = status
+        _write_json_atomic(_service_state_path(route_service_id), state)
+    return get_service(route_service_id) or {}
 
 
 def list_services_for_date(target_date: date) -> List[Dict]:
@@ -343,6 +543,8 @@ def get_service(route_service_id: int) -> Optional[Dict]:
         "driver_phone": state.get("driver_phone"),
         "short_name": state.get("short_name") or route.get("short_name") or route.get("name"),
         "price": state.get("price") or route.get("price") or 0,
+        "cash_price": float(state.get("cash_price", state.get("price", route.get("cash_price", route.get("price", 0)))) or 0),
+        "online_price": float(state.get("online_price", route.get("online_price", route.get("price", 0))) or 0),
         "name": state.get("route_name") or route.get("name") or route.get("route_id"),
         "last_driver_reminder_at": state.get("last_driver_reminder_at"),
     }
@@ -424,6 +626,9 @@ def book_seats(
     service = get_service(route_service_id)
     if not service or service["status"] != "active":
         return False, [], 0
+    route = next((item for item in _load_default_routes() if str(item.get("id") or item.get("route_id")) == str(service["route_id"])), None)
+    if route is not None and service["service_time"] not in _service_times_for_route(route):
+        return False, [], 0
 
     if seat_count < 1 or seat_count > DEFAULT_CONFIG.get("max_seats_per_booking", 4):
         return False, [], 0
@@ -502,7 +707,7 @@ def update_service(route_service_id: int, updates: Dict) -> Dict:
         state = _read_service_state(route_service_id)
         if state is None:
             raise FileNotFoundError("Service not found")
-        allowed = {"service_date", "service_time", "price", "driver_name", "driver_phone"}
+        allowed = {"service_date", "service_time", "price", "cash_price", "online_price", "driver_name", "driver_phone"}
         if set(updates) - allowed:
             raise ValueError("Unsupported service field")
         booked_count = sum(1 for item in state.get("bookings", []) if item.get("status") == "booked")
@@ -524,15 +729,32 @@ def update_service(route_service_id: int, updates: Dict) -> Dict:
                 and other["status"] == "active"
             ):
                 raise ValueError("Another active ride already uses this route and departure time")
-        if "price" in updates:
-            price = int(updates["price"])
+        if "price" in updates or "cash_price" in updates:
+            price = float(updates.get("cash_price", updates.get("price", state.get("cash_price", state.get("price", 0)))))
             if price < 0:
                 raise ValueError("Fare cannot be negative")
+            state["cash_price"] = price
             state["price"] = price
+        if "online_price" in updates:
+            online_price = float(updates["online_price"])
+            if online_price < 0:
+                raise ValueError("Fare cannot be negative")
+            state["online_price"] = online_price
         if "driver_name" in updates:
             state["driver_name"] = str(updates["driver_name"]).strip() or None
         if "driver_phone" in updates:
             state["driver_phone"] = str(updates["driver_phone"]).strip() or None
+        if "service_time" in updates:
+            routes = _load_default_routes()
+            route = next((item for item in routes if str(item.get("id") or item.get("route_id")) == str(state["route_id"])), None)
+            if route is not None:
+                if not _time_is_in_route_window(route, current_time):
+                    raise ValueError("Ride time must be within this route's start/end service window")
+                scheduled = set(_service_times_for_route(route))
+                scheduled.add(current_time)
+                route["service_times"] = [value.strftime("%H:%M") for value in sorted(scheduled)]
+                route.pop("service_hours", None)
+                _save_routes(routes)
         if booked_count > int(state.get("capacity", 0)):
             raise ValueError("Capacity cannot be lower than booked seats")
         _write_json_atomic(_service_state_path(route_service_id), state)

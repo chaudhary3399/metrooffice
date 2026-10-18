@@ -9,7 +9,7 @@ import json
 import logging
 import secrets
 import time
-from datetime import date
+from datetime import date, time as datetime_time
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional
 
@@ -20,8 +20,10 @@ from fastapi.staticfiles import StaticFiles
 
 from .bookings import (
     available_seats,
+    add_route_departure,
     book_seats,
     cancel_service,
+    create_route,
     get_service_manifest,
     get_route,
     get_route_services,
@@ -34,7 +36,9 @@ from .bookings import (
     save_customer,
     seed_today_services,
     seed_services_for_date,
+    set_service_status,
     update_booking_passenger_details,
+    update_route,
     update_service,
 )
 from .config import (
@@ -173,6 +177,47 @@ async def admin_dashboard():
     return FileResponse(ADMIN_FILE)
 
 
+@app.get("/admin/api/routes", dependencies=[Depends(require_admin)])
+async def admin_routes():
+    return {"routes": get_routes()}
+
+
+@app.post("/admin/api/routes", dependencies=[Depends(require_admin)])
+async def admin_create_route(request: Request):
+    try:
+        payload = await request.json()
+        return {"status": "created", "route": create_route(payload)}
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/admin/api/routes/{route_id}", dependencies=[Depends(require_admin)])
+async def admin_update_route(route_id: str, request: Request):
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict) or not payload:
+            raise ValueError("Provide at least one route setting")
+        return {"status": "updated", "route": update_route(route_id, payload)}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/admin/api/routes/{route_id}/departures", dependencies=[Depends(require_admin)])
+async def admin_add_route_departure(route_id: str, request: Request):
+    try:
+        payload = await request.json()
+        target_date = date.fromisoformat(str(payload["service_date"]))
+        departure = datetime_time.fromisoformat(str(payload["service_time"]))
+        service = add_route_departure(route_id, target_date, departure)
+        return {"status": "created", "service": service}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.get("/admin/api/services", dependencies=[Depends(require_admin)])
 async def admin_services(service_date: Optional[date] = None):
     target_date = service_date or local_today()
@@ -191,6 +236,18 @@ async def admin_service_manifest(service_id: int):
     if manifest is None:
         raise HTTPException(status_code=404, detail="Ride not found")
     return manifest
+
+
+@app.patch("/admin/api/services/{service_id}/status", dependencies=[Depends(require_admin)])
+async def admin_set_service_status(service_id: int, request: Request):
+    try:
+        payload = await request.json()
+        service = set_service_status(service_id, str(payload.get("status", "")))
+        return {"status": "updated", "service": service}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.patch("/admin/api/services/{service_id}", dependencies=[Depends(require_admin)])
@@ -397,8 +454,8 @@ def _prompt_payment_choice(
     service: dict,
     background_tasks: BackgroundTasks,
 ) -> None:
-    cash_fare = Decimal(str(service.get("price") or CASH_FARE_RUPEES))
-    online_fare = _online_fare_per_seat(cash_fare)
+    cash_fare = Decimal(str(service.get("cash_price", service.get("price", CASH_FARE_RUPEES))))
+    online_fare = Decimal(str(service.get("online_price", _online_fare_per_seat(cash_fare))))
     total_cash = cash_fare * seat_count
     total_online = online_fare * seat_count
     pending_actions[from_number] = {
@@ -477,7 +534,7 @@ async def _book_cash(
     success, booked_seats, total = book_seats(
         pending["route_service_id"], pending["seat_count"],
         pending["phone_to_book"], pending["passenger_name"],
-        fare_per_seat=int(pending["cash_fare_per_seat"]),
+        fare_per_seat=pending["cash_fare_per_seat"],
         payment_method="cash",
     )
     if not success:
@@ -714,7 +771,7 @@ async def receive_message(request: Request, background_tasks: BackgroundTasks):
                 route_service_id = int(parts[2])
                 seat_count = int(parts[3])
                 service = get_service(route_service_id)
-                if service and not is_service_upcoming(service["service_date"], service["service_time"]):
+                if service and (service["status"] != "active" or not is_service_upcoming(service["service_date"], service["service_time"])):
                     background_tasks.add_task(
                         send_button_message,
                         from_number,
@@ -730,6 +787,21 @@ async def receive_message(request: Request, background_tasks: BackgroundTasks):
                 passenger_name_for_booking = pending.get("name") or customer_name
 
                 if service:
+                    if pending.get("action") == "choose_seat_count":
+                        if pending.get("route_service_id") != route_service_id:
+                            background_tasks.add_task(send_text, from_number, "That seat selection expired. Please choose a departure again.")
+                            pending_actions.pop(from_number, None)
+                            return {"status": "ok"}
+                        _prompt_payment_choice(
+                            from_number,
+                            route_service_id,
+                            seat_count,
+                            pending.get("phone_to_book") or from_number,
+                            pending.get("passenger_name") or customer_name,
+                            service,
+                            background_tasks,
+                        )
+                        return {"status": "ok"}
                     _prompt_payment_choice(
                         from_number, route_service_id, seat_count, phone_to_book,
                         passenger_name_for_booking, service, background_tasks,
@@ -746,7 +818,7 @@ async def receive_message(request: Request, background_tasks: BackgroundTasks):
             elif selected_id.startswith("service_"):
                 route_service_id = int(selected_id.split("_", 1)[1])
                 service = get_service(route_service_id)
-                if service and not is_service_upcoming(service["service_date"], service["service_time"]):
+                if service and (service["status"] != "active" or not is_service_upcoming(service["service_date"], service["service_time"])):
                     background_tasks.add_task(
                         send_button_message,
                         from_number,
@@ -760,9 +832,19 @@ async def receive_message(request: Request, background_tasks: BackgroundTasks):
                 if service:
                     seats = available_seats(route_service_id)
                     if seats:
-                        _prompt_payment_choice(
-                            from_number, route_service_id, 1, from_number,
-                            customer_name, service, background_tasks,
+                        pending = pending_actions.get(from_number, {})
+                        pending_actions[from_number] = {
+                            "action": "choose_seat_count",
+                            "route_service_id": route_service_id,
+                            "phone_to_book": pending.get("target_phone") or from_number,
+                            "passenger_name": pending.get("name") or customer_name,
+                        }
+                        background_tasks.add_task(
+                            send_seat_count_prompt,
+                            from_number,
+                            service,
+                            len(seats),
+                            service.get("online_price", service.get("price", 0)),
                         )
                     else:
                         background_tasks.add_task(
