@@ -185,7 +185,11 @@ async def admin_routes():
 async def admin_create_route(request: Request):
     try:
         payload = await request.json()
-        return {"status": "created", "route": create_route(payload)}
+        payload = dict(payload)
+        service_date = date.fromisoformat(str(payload.pop("service_date"))) if payload.get("service_date") else local_today()
+        route = create_route(payload)
+        seed_services_for_date(service_date)
+        return {"status": "created", "route": route, "service_date": service_date}
     except (ValueError, TypeError, KeyError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -196,7 +200,11 @@ async def admin_update_route(route_id: str, request: Request):
         payload = await request.json()
         if not isinstance(payload, dict) or not payload:
             raise ValueError("Provide at least one route setting")
-        return {"status": "updated", "route": update_route(route_id, payload)}
+        payload = dict(payload)
+        service_date = date.fromisoformat(str(payload.pop("service_date"))) if payload.get("service_date") else local_today()
+        route = update_route(route_id, payload)
+        seed_services_for_date(service_date)
+        return {"status": "updated", "route": route, "service_date": service_date}
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except (ValueError, TypeError, KeyError) as exc:

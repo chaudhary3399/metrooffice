@@ -58,6 +58,51 @@ def test_route_window_limits_whatsapp_departures_and_booking(monkeypatch, tmp_pa
     assert bookings.get_service(before_window_id) is None
 
 
+def test_route_frequency_generates_repeating_departures_within_daily_window(monkeypatch, tmp_path):
+    _setup_route_store(monkeypatch, tmp_path)
+
+    route = bookings.update_route(
+        "office",
+        {
+            "service_start_time": "08:00",
+            "service_end_time": "10:00",
+            "frequency_minutes": 30,
+        },
+    )
+
+    assert route["frequency_minutes"] == 30
+    assert route["service_times"] == [
+        "08:00", "08:30", "09:00", "09:30", "10:00",
+    ]
+
+
+def test_changing_frequency_materializes_schedule_and_inactivates_removed_time(monkeypatch, tmp_path):
+    _setup_route_store(monkeypatch, tmp_path)
+    monkeypatch.setattr(main, "ADMIN_USERNAME", "route-admin")
+    monkeypatch.setattr(main, "ADMIN_PASSWORD", "test-only-password")
+    client = TestClient(main.app)
+    auth = ("route-admin", "test-only-password")
+    service_date = bookings.local_today() + timedelta(days=1)
+    old_service = bookings.add_route_departure("office", service_date, time(10, 15))
+
+    response = client.patch(
+        "/admin/api/routes/office",
+        auth=auth,
+        json={
+            "frequency_minutes": 30,
+            "service_start_time": "10:00",
+            "service_end_time": "12:00",
+            "service_date": service_date.isoformat(),
+        },
+    )
+
+    assert response.status_code == 200
+    services = bookings.list_services_for_date(service_date)
+    active_times = [row["service_time"].strftime("%H:%M") for row in services if row["status"] == "active"]
+    assert active_times == ["10:00", "10:30", "11:00", "11:30", "12:00"]
+    assert bookings.get_service(old_service["id"])["status"] == "inactive"
+
+
 def test_admin_can_add_route_and_departure_and_preserve_inactive_rows(monkeypatch, tmp_path):
     _setup_route_store(monkeypatch, tmp_path)
     new_route = bookings.create_route(

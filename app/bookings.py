@@ -160,6 +160,33 @@ def _time_is_in_route_window(route: Dict, departure: time) -> bool:
 
 
 def _service_times_for_route(route: Dict) -> List[time]:
+    frequency = route.get("frequency_minutes")
+    if frequency not in (None, "", 0, "0"):
+        try:
+            interval = int(frequency)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Departure frequency must be a whole number of minutes") from exc
+        if interval < 1 or interval > 1440:
+            raise ValueError("Departure frequency must be between 1 and 1440 minutes")
+        start, end = _route_time_bounds(route)
+        start_minutes = start.hour * 60 + start.minute
+        end_minutes = end.hour * 60 + end.minute
+        generated = set()
+        departure_minutes = start_minutes
+        while departure_minutes <= end_minutes:
+            generated.add(time(departure_minutes // 60, departure_minutes % 60))
+            departure_minutes += interval
+        configured_times = route.get("service_times")
+        if isinstance(configured_times, list):
+            for value in configured_times:
+                try:
+                    parsed = time.fromisoformat(str(value))
+                except ValueError:
+                    continue
+                if _time_is_in_route_window(route, parsed):
+                    generated.add(parsed)
+        return sorted(generated)
+
     configured_times = route.get("service_times")
     if "service_times" in route and isinstance(configured_times, list):
         parsed = set()
@@ -312,6 +339,7 @@ def get_routes() -> List[Dict]:
             "total_seats": route.get("total_seats") or 4,
             "service_start_time": start_time,
             "service_end_time": end_time,
+            "frequency_minutes": route.get("frequency_minutes"),
             "service_times": [value.strftime("%H:%M") for value in schedule_times],
         })
     return normalized
@@ -358,6 +386,7 @@ def create_route(route_data: Dict) -> Dict:
         "online_price": float(route_data.get("online_price", 0)),
         "service_start_time": str(route_data.get("service_start_time", "00:00")),
         "service_end_time": str(route_data.get("service_end_time", "23:59")),
+        "frequency_minutes": route_data.get("frequency_minutes"),
         "service_times": [],
     }
     if route["total_seats"] < 1:
@@ -374,13 +403,24 @@ def update_route(route_id: str, updates: Dict) -> Dict:
     route = next((item for item in routes if str(item.get("id") or item.get("route_id")) == str(route_id)), None)
     if route is None:
         raise FileNotFoundError("Route not found")
-    allowed = {"name", "short_name", "cash_price", "online_price", "total_seats", "service_start_time", "service_end_time"}
+    allowed = {"name", "short_name", "cash_price", "online_price", "total_seats", "service_start_time", "service_end_time", "frequency_minutes"}
     if set(updates) - allowed:
         raise ValueError("Unsupported route field")
     changed = dict(route)
     for key in ("name", "short_name", "service_start_time", "service_end_time"):
         if key in updates:
             changed[key] = str(updates[key]).strip()
+    if "frequency_minutes" in updates:
+        raw_frequency = updates["frequency_minutes"]
+        if raw_frequency in (None, "", 0, "0"):
+            changed.pop("frequency_minutes", None)
+        else:
+            frequency = int(raw_frequency)
+            if frequency < 1 or frequency > 1440:
+                raise ValueError("Departure frequency must be between 1 and 1440 minutes")
+            changed["frequency_minutes"] = frequency
+            changed["service_times"] = []
+            changed.pop("service_hours", None)
     for key in ("cash_price", "online_price"):
         if key in updates:
             amount = float(updates[key])
@@ -395,6 +435,8 @@ def update_route(route_id: str, updates: Dict) -> Dict:
     start, end = _route_time_bounds(changed)
     if start > end:
         raise ValueError("Service start time must not be after the end time")
+    # Validate the generated recurrence before persisting any route changes.
+    generated_times = set(_service_times_for_route(changed))
     requested_capacity = int(changed.get("total_seats") or 4)
     for path in SEAT_DIR.glob("service_*.json"):
         state = _read_json(path, {})
@@ -423,7 +465,7 @@ def update_route(route_id: str, updates: Dict) -> Dict:
             saved_time = time.fromisoformat(str(state.get("service_time", "00:00")))
         except ValueError:
             saved_time = time(0, 0)
-        if state.get("status") == "active" and not _time_is_in_route_window(changed, saved_time):
+        if state.get("status") == "active" and saved_time not in generated_times:
             state["status"] = "inactive"
         _write_json_atomic(path, state)
     return next(item for item in get_routes() if item["route_id"] == route_id)

@@ -14,8 +14,8 @@ If the credentials are not set, admin endpoints return `503` and the dashboard r
 ## Daily operations
 
 - **Choose a route first:** The admin now groups operations by route, then date and departure time.
-- **Edit route settings:** Set the full/short name, cash fare, online fare, seat capacity, and the daily start/end window. Fares for new bookings change; already-booked seat fares remain as booked. Changing a window retains now-out-of-window rides as `inactive`; it does not delete their booking history.
-- **Add a route:** Create a unique route ID, names, fares, capacity, and operating window. Then add one or more departure times before generating/bookings for that route.
+- **Edit route settings:** Set the full/short name, cash fare, online fare, seat capacity, daily start/end window, and optional departure frequency in minutes. For example, start `08:00`, end `18:30`, frequency `30` generates `08:00`, `08:30`, `09:00`, and so on through `18:30`. Saving generates the selected date's rides automatically. Fares for new bookings change; already-booked seat fares remain as booked. Changing the window or frequency retains obsolete rides as `inactive`; it does not delete their booking history.
+- **Add a route:** Create a unique route ID, names, fares, capacity, operating window, and optional frequency. With a frequency set, departures for the selected date are generated immediately. Leave it blank to manage individual times manually.
 - **Add a departure:** Choose a time inside the selected route's start/end window and date. The departure is added to that route's configured schedule and a ride record is created for the chosen date.
 - **Generate configured times:** This action creates the currently configured departures for all routes on the chosen date. It does not delete or reactivate existing rides.
 - **Edit an individual ride:** Select its departure, change date/time, per-ride cash/online fares, or driver details. A departure-time change is added to the route's configured times. Rescheduling queues a WhatsApp notice for booked passengers.
