@@ -37,6 +37,7 @@ PHONEPE_WEBHOOK_PASSWORD = os.getenv("PHONEPE_WEBHOOK_PASSWORD", "")
 BUSINESS_NAME = os.getenv("BUSINESS_NAME", "MetroOffice Shuttle")
 WHATSAPP_CONTACT_NUMBER = os.getenv("WHATSAPP_CONTACT_NUMBER", "")
 SUPPORT_EMAIL = os.getenv("SUPPORT_EMAIL", "")
+GIT_TOKEN = os.getenv("GIT_TOKEN", "")
 SERVICE_START_HOUR = int(os.getenv("SERVICE_START_HOUR", "7"))
 SERVICE_END_HOUR = int(os.getenv("SERVICE_END_HOUR", "19"))
 ROUTES_FILE = PROJECT_ROOT / "config" / "routes.yaml"

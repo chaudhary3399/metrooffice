@@ -67,6 +67,7 @@ from .whatsapp import (
     send_welcome_menu,
     check_whatsapp_token,
 )
+from .git_utils import pull_latest_routes
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
 logger = logging.getLogger("metrooffice")
@@ -83,6 +84,12 @@ async def hide_admin_static_alias(request: Request, call_next):
     if request.url.path == "/site/admin.html":
         return Response(content="Not found", status_code=404)
     return await call_next(request)
+
+
+@app.on_event("startup")
+async def startup_event():
+    """Pull latest routes from git on app startup."""
+    pull_latest_routes()
 
 
 def require_admin(

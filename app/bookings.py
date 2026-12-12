@@ -29,6 +29,7 @@ from .data_model import (
     DEFAULT_CONFIG,
 )
 from .whatsapp import send_text
+from .git_utils import commit_routes_change
 
 logger = logging.getLogger(__name__)
 BUSINESS_TIMEZONE = ZoneInfo("Asia/Kolkata")
@@ -111,11 +112,7 @@ def normalize_phone_number(phone: str) -> str:
 
 
 def _load_default_routes() -> List[Dict]:
-    route_store = DATA_DIR / "routes.json"
-    if route_store.exists():
-        stored_routes = _read_json(route_store, None)
-        if isinstance(stored_routes, list) and stored_routes:
-            return stored_routes
+    # Load from routes.yaml (git-persisted source of truth)
     if not ROUTES_FILE.exists():
         routes = DEFAULT_ROUTES
     else:
@@ -137,12 +134,14 @@ def _load_default_routes() -> List[Dict]:
 
 
 def _save_routes(routes: List[Dict]) -> None:
-    route_store = DATA_DIR / "routes.json"
-    _ensure_data_dir()
-    temp_path = route_store.with_name(f".{route_store.name}.{os.getpid()}.{get_ident()}.tmp")
+    # Write routes back to routes.yaml (git-persisted)
+    output = {"routes": routes}
+    temp_path = ROUTES_FILE.with_name(f".{ROUTES_FILE.name}.{os.getpid()}.{get_ident()}.tmp")
     with open(temp_path, "w", encoding="utf-8") as handle:
-        json.dump(routes, handle, indent=2, sort_keys=True)
-    temp_path.replace(route_store)
+        yaml.dump(output, handle, default_flow_style=False, sort_keys=False)
+    temp_path.replace(ROUTES_FILE)
+    # Commit to git for persistence
+    commit_routes_change("Update routes via admin API")
 
 
 def _route_time_bounds(route: Dict) -> tuple[time, time]:
