@@ -1,3 +1,5 @@
+from datetime import date, time
+
 from fastapi.testclient import TestClient
 
 from app import main
@@ -43,3 +45,35 @@ def test_admin_api_accepts_selected_service_date(monkeypatch, tmp_path):
     assert response.status_code == 200
     assert response.json()["service_date"] == "2030-05-06"
     assert response.json()["services"] == []
+
+
+def test_daily_passengers_returns_live_same_day_bookings(monkeypatch):
+    monkeypatch.setattr(main, "ADMIN_USERNAME", "operations")
+    monkeypatch.setattr(main, "ADMIN_PASSWORD", "test-only-strong-password")
+    monkeypatch.setattr(main, "local_today", lambda: date(2026, 12, 13))
+    monkeypatch.setattr(main, "list_services_for_date", lambda _: [{
+        "id": 123,
+        "short_name": "Botanical to Sector 144",
+        "service_time": time(13, 0),
+    }])
+    monkeypatch.setattr(main, "get_service_manifest", lambda _: {
+        "passengers": [{
+            "customer_name": "Test Passenger",
+            "phone_number": "919999999999",
+            "seat_number": 1,
+            "payment_method": "cash",
+            "payment_status": "cash_due",
+            "amount": 99,
+        }],
+    })
+
+    response = TestClient(main.app).get(
+        "/admin/api/daily-passengers?date=2026-12-13",
+        auth=("operations", "test-only-strong-password"),
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["summary"]["source"] == "live_services"
+    assert body["passengers"][0]["service_id"] == 123
+    assert body["passengers"][0]["service_time"] == "13:00:00"

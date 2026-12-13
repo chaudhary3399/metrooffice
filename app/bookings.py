@@ -585,6 +585,7 @@ def get_service(route_service_id: int) -> Optional[Dict]:
         "driver_phone": state.get("driver_phone"),
         "short_name": state.get("short_name") or route.get("short_name") or route.get("name"),
         "price": state.get("price") or route.get("price") or 0,
+        "preride_notification_sent_at": state.get("preride_notification_sent_at"),
         "cash_price": float(state.get("cash_price", state.get("price", route.get("cash_price", route.get("price", 0)))) or 0),
         "online_price": float(state.get("online_price", route.get("online_price", route.get("price", 0))) or 0),
         "name": state.get("route_name") or route.get("name") or route.get("route_id"),
@@ -753,13 +754,24 @@ def get_service_manifest(route_service_id: int) -> Optional[Dict]:
     }
 
 
+def mark_preride_notification_sent(route_service_id: int, sent_at: str) -> bool:
+    """Persist a successful pre-ride notification marker to prevent duplicate sends."""
+    with _service_lock(route_service_id):
+        state = _read_service_state(route_service_id)
+        if state is None:
+            return False
+        state["preride_notification_sent_at"] = sent_at
+        _write_json_atomic(_service_state_path(route_service_id), state)
+    return True
+
+
 def update_service(route_service_id: int, updates: Dict) -> Dict:
     """Update an individual ride without changing its stable service ID."""
     with _service_lock(route_service_id):
         state = _read_service_state(route_service_id)
         if state is None:
             raise FileNotFoundError("Service not found")
-        allowed = {"service_date", "service_time", "price", "cash_price", "online_price", "driver_name", "driver_phone"}
+        allowed = {"service_date", "service_time", "price", "cash_price", "online_price", "driver_id", "driver_name", "driver_phone"}
         if set(updates) - allowed:
             raise ValueError("Unsupported service field")
         booked_count = sum(1 for item in state.get("bookings", []) if item.get("status") == "booked")
@@ -796,6 +808,8 @@ def update_service(route_service_id: int, updates: Dict) -> Dict:
             state["driver_name"] = str(updates["driver_name"]).strip() or None
         if "driver_phone" in updates:
             state["driver_phone"] = str(updates["driver_phone"]).strip() or None
+        if "driver_id" in updates:
+            state["driver_id"] = str(updates["driver_id"]).strip() or None
         if "service_time" in updates:
             routes = _load_default_routes()
             route = next((item for item in routes if str(item.get("id") or item.get("route_id")) == str(state["route_id"])), None)

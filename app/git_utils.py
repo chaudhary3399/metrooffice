@@ -1,4 +1,6 @@
 """Git utilities for persisting routes changes to the repository."""
+from __future__ import annotations
+
 import logging
 import os
 from pathlib import Path

@@ -90,16 +90,6 @@ async def hide_admin_static_alias(request: Request, call_next):
     return await call_next(request)
 
 
-@app.on_event("startup")
-async def startup_event():
-    """Initialize app on startup."""
-    pull_latest_routes()
-    initialize_archive_tables()
-    # Start notification scheduler with admin phone (can be set via config)
-    admin_phones = [WHATSAPP_CONTACT_NUMBER] if WHATSAPP_CONTACT_NUMBER else []
-    start_notification_scheduler(admin_phones)
-
-
 def require_admin(
     request: Request,
     credentials: Optional[HTTPBasicCredentials] = Depends(admin_security),
@@ -125,7 +115,20 @@ def require_admin(
 
 @app.on_event("startup")
 async def startup_event() -> None:
+    """Initialize routes, today's services, archival, and notification scheduling."""
+    try:
+        pull_latest_routes()
+    except Exception:
+        logger.exception("Could not pull latest route configuration")
+
     seed_today_services()
+    try:
+        initialize_archive_tables()
+    except Exception:
+        logger.exception("Could not initialize archival tables")
+
+    admin_phones = [WHATSAPP_CONTACT_NUMBER] if WHATSAPP_CONTACT_NUMBER else []
+    start_notification_scheduler(admin_phones)
     logger.info("Startup complete. File-backed booking mode is active.")
 
 latest_event = {}
@@ -506,17 +509,43 @@ async def admin_database_health():
 
 @app.get("/admin/api/daily-passengers", dependencies=[Depends(require_admin)])
 async def admin_daily_passengers(date: Optional[str] = None):
-    """Get list of all passengers (name + phone) for a specific day."""
+    """Get current bookings from live service files, or archived passengers for past dates."""
     from datetime import datetime as dt
     
     try:
         if date:
             target_date = dt.fromisoformat(date).date()
         else:
-            target_date = dt.now().date()
-        
-        passengers = get_daily_passengers(target_date)
-        summary = get_daily_passengers_summary(target_date)
+            target_date = local_today()
+
+        if target_date >= local_today():
+            services = list_services_for_date(target_date)
+            passengers = []
+            for service in services:
+                manifest = get_service_manifest(service["id"])
+                if not manifest:
+                    continue
+                for passenger in manifest["passengers"]:
+                    passengers.append({
+                        "customer_name": passenger["customer_name"],
+                        "phone_number": passenger["phone_number"],
+                        "service_id": service["id"],
+                        "route": service["short_name"],
+                        "service_time": service["service_time"].isoformat(),
+                        "seat_number": passenger["seat_number"],
+                        "payment_method": passenger["payment_method"],
+                        "payment_status": passenger["payment_status"],
+                        "amount": passenger["amount"],
+                    })
+            summary = {
+                "total_bookings": len(passengers),
+                "unique_passengers": len({p["phone_number"] for p in passengers}),
+                "total_revenue": sum(p["amount"] for p in passengers),
+                "source": "live_services",
+            }
+        else:
+            passengers = get_daily_passengers(target_date)
+            summary = get_daily_passengers_summary(target_date)
         
         return {
             "date": target_date.isoformat(),

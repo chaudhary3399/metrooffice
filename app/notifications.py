@@ -1,10 +1,15 @@
 """Pre-ride notifications (10 min before departure)."""
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, time as datetime_time
 from typing import Dict, List
 from zoneinfo import ZoneInfo
 
-from .bookings import get_routes, list_services_for_date, get_service, get_route
+from .bookings import (
+    get_route,
+    get_service_manifest,
+    list_services_for_date,
+    mark_preride_notification_sent,
+)
 from .drivers import get_driver
 from .vehicles import get_vehicle
 from .whatsapp import send_text
@@ -118,11 +123,12 @@ def check_and_send_preride_notifications(admin_phones: List[str]) -> None:
     """
     try:
         now = datetime.now(BUSINESS_TIMEZONE)
-        ten_min_later = now + timedelta(minutes=10)
-        ten_min_window_start = now + timedelta(minutes=9, seconds=30)
-        ten_min_window_end = now + timedelta(minutes=10, seconds=30)
+        # The scheduler runs every five minutes. A one-minute window around T-10
+        # can be missed entirely, so send on the first check within T-10 through
+        # departure, and persist a marker to avoid duplicate messages.
+        due_before = now + timedelta(minutes=10)
         
-        logger.info(f"Checking for rides in 10-min window: {ten_min_window_start} to {ten_min_window_end}")
+        logger.info("Checking for rides departing between now and %s", due_before)
         
         # Get today's services
         services = list_services_for_date(now.date())
@@ -132,26 +138,36 @@ def check_and_send_preride_notifications(admin_phones: List[str]) -> None:
                 continue
             
             # Service time is in HH:MM:SS format
-            service_time_str = service.get("service_time", "")
-            if not service_time_str:
+            service_time_value = service.get("service_time")
+            if not service_time_value:
                 logger.debug(f"Service {service.get('id')} missing service_time")
                 continue
             
-            # Parse service time (handle both HH:MM:SS and HH:MM formats)
             try:
-                parts = service_time_str.split(":")
-                h = int(parts[0])
-                m = int(parts[1])
-                service_datetime = now.replace(hour=h, minute=m, second=0, microsecond=0)
-            except (ValueError, IndexError) as e:
-                logger.debug(f"Could not parse service_time '{service_time_str}': {e}")
+                service_time = (
+                    service_time_value
+                    if isinstance(service_time_value, datetime_time)
+                    else datetime_time.fromisoformat(str(service_time_value))
+                )
+                service_datetime = datetime.combine(
+                    now.date(), service_time, tzinfo=BUSINESS_TIMEZONE
+                )
+            except (ValueError, TypeError) as e:
+                logger.debug("Could not parse service_time %r: %s", service_time_value, e)
                 continue
             
-            # Check if service is in the 10-min window
-            if not (ten_min_window_start <= service_datetime <= ten_min_window_end):
+            if not (now <= service_datetime <= due_before):
+                continue
+
+            manifest = get_service_manifest(service["id"])
+            if not manifest or manifest["service"].get("preride_notification_sent_at"):
                 continue
             
-            logger.info(f"Found ride in 10-min window: {service.get('short_name')} at {service_time_str}")
+            logger.info(
+                "Found ride within 10 minutes: %s at %s",
+                service.get("short_name"),
+                service_time.isoformat(timespec="minutes"),
+            )
             
             # Get route and vehicle info
             route_id = service.get("route_id")
@@ -177,22 +193,14 @@ def check_and_send_preride_notifications(admin_phones: List[str]) -> None:
                 logger.warning(f"Vehicle {vehicle_id} not found for driver {driver_id}")
                 continue
             
-            # Get passengers
-            bookings = service.get("bookings", [])
-            passengers = [
-                {
-                    "customer_name": b.get("customer_name"),
-                    "phone_number": b.get("phone_number")
-                }
-                for b in bookings if b.get("status") == "booked"
-            ]
+            passengers = manifest["passengers"]
             
             if not passengers:
                 logger.debug(f"Service {service.get('id')} has no booked passengers")
                 continue
             
             # Determine payment type (mixed or single) based on payment_method
-            payment_methods = set(b.get("payment_method", "cash") for b in bookings if b.get("status") == "booked")
+            payment_methods = {p.get("payment_method", "cash") for p in passengers}
             payment_type = "mixed" if len(payment_methods) > 1 else list(payment_methods)[0] if payment_methods else "cash"
             logger.info(f"Payment methods for service: {payment_methods} -> {payment_type}")
             
@@ -200,7 +208,7 @@ def check_and_send_preride_notifications(admin_phones: List[str]) -> None:
             pickup_point = route.get("short_name", route.get("name", "Pickup"))
             
             # Send driver notification
-            send_driver_notification(
+            sends_succeeded = send_driver_notification(
                 driver_phone=driver.get("phone"),
                 driver_name=driver.get("name"),
                 passengers=passengers,
@@ -208,30 +216,31 @@ def check_and_send_preride_notifications(admin_phones: List[str]) -> None:
             )
             
             # Send user notifications
-            for booking in bookings:
-                if booking.get("status") == "booked":
-                    send_user_notification(
-                        user_phone=booking.get("phone_number"),
-                        user_name=booking.get("customer_name"),
-                        pickup_point=pickup_point,
-                        vehicle_info=vehicle_info,
-                        driver_name=driver.get("name"),
-                        driver_phone=driver.get("phone"),
-                        departure_time=service_time_str
-                    )
+            for passenger in passengers:
+                sends_succeeded = send_user_notification(
+                    user_phone=passenger.get("phone_number"),
+                    user_name=passenger.get("customer_name"),
+                    pickup_point=pickup_point,
+                    vehicle_info=vehicle_info,
+                    driver_name=driver.get("name"),
+                    driver_phone=driver.get("phone"),
+                    departure_time=service_time.isoformat(timespec="minutes")
+                ) and sends_succeeded
             
             # Send admin notification
             if admin_phones:
-                send_admin_notification(
+                sends_succeeded = send_admin_notification(
                     admin_phones=admin_phones,
                     route_name=route.get("name", route_id),
-                    departure_time=service_time_str,
+                    departure_time=service_time.isoformat(timespec="minutes"),
                     vehicle_info=vehicle_info,
                     driver_name=driver.get("name"),
                     passenger_count=len(passengers)
-                )
+                ) and sends_succeeded
             
-            logger.info(f"Pre-ride notifications sent for service {service.get('service_id')}")
+            if sends_succeeded:
+                mark_preride_notification_sent(service["id"], now.isoformat())
+                logger.info("Pre-ride notifications sent for service %s", service["id"])
     
     except Exception as e:
         logger.error(f"Error checking pre-ride notifications: {e}")

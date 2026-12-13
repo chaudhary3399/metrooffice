@@ -73,3 +73,20 @@ def test_cancelled_service_is_hidden_and_cannot_accept_booking(monkeypatch, tmp_
     assert not bookings.book_seats(service_id, 1, "919999999992", "Late Rider")[0]
     assert bookings.get_route_services("route_1") == []
     assert bookings.list_services_for_date(service_date)[0]["status"] == "cancelled"
+
+
+def test_update_service_persists_driver_assignment(monkeypatch, tmp_path):
+    service_id, service_date = _prepare_store(monkeypatch, tmp_path)
+
+    updated = bookings.update_service(
+        service_id,
+        {
+            "driver_id": "D001",
+            "driver_name": "Test Driver",
+            "driver_phone": "919888888888",
+        },
+    )
+
+    assert updated["driver_id"] == "D001"
+    assert updated["driver_name"] == "Test Driver"
+    assert updated["driver_phone"] == "919888888888"
