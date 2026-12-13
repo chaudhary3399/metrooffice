@@ -118,10 +118,11 @@ def require_admin(
 @app.on_event("startup")
 async def startup_event() -> None:
     """Initialize routes, today's services, archival, and notification scheduling."""
-    try:
-        pull_latest_routes()
-    except Exception:
-        logger.exception("Could not pull latest route configuration")
+    if BOOKING_STORAGE != "postgres":
+        try:
+            pull_latest_routes()
+        except Exception:
+            logger.exception("Could not pull latest route configuration")
 
     if BOOKING_STORAGE == "postgres":
         from .db import connection
