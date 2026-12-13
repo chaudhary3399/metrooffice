@@ -1,6 +1,22 @@
 .env
 __pycache__/
 *.pyd
+.pyc
+.pyo
+.pyd
+.so
+.DS_Store
 .venv/
 venv/
-bookings.json
+env/
+# Data files (runtime generated)
+data/
+*.json
+# Logs
+*.log
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
