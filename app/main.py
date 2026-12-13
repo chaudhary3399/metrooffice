@@ -68,6 +68,10 @@ from .whatsapp import (
     check_whatsapp_token,
 )
 from .git_utils import pull_latest_routes
+from .scheduler import start_notification_scheduler, run_daily_archival
+from .drivers import add_driver, get_all_drivers, update_driver, get_driver
+from .vehicles import add_vehicle, get_all_vehicles, update_vehicle, get_vehicle
+from .archival import initialize_archive_tables, get_customer_stats, get_booking_history, get_daily_passengers, get_daily_passengers_summary
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
 logger = logging.getLogger("metrooffice")
@@ -88,8 +92,12 @@ async def hide_admin_static_alias(request: Request, call_next):
 
 @app.on_event("startup")
 async def startup_event():
-    """Pull latest routes from git on app startup."""
+    """Initialize app on startup."""
     pull_latest_routes()
+    initialize_archive_tables()
+    # Start notification scheduler with admin phone (can be set via config)
+    admin_phones = [WHATSAPP_CONTACT_NUMBER] if WHATSAPP_CONTACT_NUMBER else []
+    start_notification_scheduler(admin_phones)
 
 
 def require_admin(
@@ -343,6 +351,222 @@ async def admin_mark_cash_collected(service_id: int, seat_number: int):
     if not updated:
         raise HTTPException(status_code=404, detail="Booked seat not found")
     return {"status": "cash_collected", "seat_number": seat_number}
+
+
+# ============ Driver Management Endpoints ============
+
+@app.get("/admin/api/drivers", dependencies=[Depends(require_admin)])
+async def admin_list_drivers():
+    """Get all drivers."""
+    drivers = get_all_drivers()
+    return {"drivers": drivers, "total": len(drivers)}
+
+
+@app.post("/admin/api/drivers", dependencies=[Depends(require_admin)])
+async def admin_add_driver(request: Request):
+    """Add a new driver."""
+    try:
+        payload = await request.json()
+        driver_id = payload.get("driver_id") or f"D{len(get_all_drivers())+1:03d}"
+        name = payload.get("name", "").strip()
+        phone = payload.get("phone", "").strip()
+        vehicle_id = payload.get("vehicle_id")
+        
+        if not name or not phone:
+            raise ValueError("Driver name and phone are required")
+        
+        driver = add_driver(driver_id, name, phone, vehicle_id)
+        return {"status": "added", "driver": driver}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.put("/admin/api/drivers/{driver_id}", dependencies=[Depends(require_admin)])
+async def admin_update_driver(driver_id: str, request: Request):
+    """Update driver details."""
+    try:
+        payload = await request.json()
+        driver = update_driver(driver_id, **payload)
+        return {"status": "updated", "driver": driver}
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+# ============ Vehicle Management Endpoints ============
+
+@app.get("/admin/api/vehicles", dependencies=[Depends(require_admin)])
+async def admin_list_vehicles():
+    """Get all vehicles."""
+    vehicles = get_all_vehicles()
+    return {"vehicles": vehicles, "total": len(vehicles)}
+
+
+@app.post("/admin/api/vehicles", dependencies=[Depends(require_admin)])
+async def admin_add_vehicle(request: Request):
+    """Add a new vehicle."""
+    try:
+        payload = await request.json()
+        vehicle_id = payload.get("vehicle_id") or f"V{len(get_all_vehicles())+1:03d}"
+        number_plate = payload.get("number_plate", "").strip()
+        vehicle_type = payload.get("vehicle_type", "").strip()
+        total_seats = int(payload.get("total_seats", 4))
+        
+        if not number_plate or not vehicle_type:
+            raise ValueError("Number plate and vehicle type are required")
+        
+        vehicle = add_vehicle(vehicle_id, number_plate, vehicle_type, total_seats)
+        return {"status": "added", "vehicle": vehicle}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.put("/admin/api/vehicles/{vehicle_id}", dependencies=[Depends(require_admin)])
+async def admin_update_vehicle(vehicle_id: str, request: Request):
+    """Update vehicle details."""
+    try:
+        payload = await request.json()
+        vehicle = update_vehicle(vehicle_id, **payload)
+        return {"status": "updated", "vehicle": vehicle}
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+# ============ Customer Stats Endpoints ============
+
+@app.get("/admin/api/customers/{phone_number}/stats", dependencies=[Depends(require_admin)])
+async def admin_customer_stats(phone_number: str):
+    """Get customer statistics."""
+    stats = get_customer_stats(phone_number)
+    if not stats:
+        raise HTTPException(status_code=404, detail="No booking history found")
+    return {"phone_number": phone_number, "stats": stats}
+
+
+@app.get("/admin/api/customers/{phone_number}/bookings", dependencies=[Depends(require_admin)])
+async def admin_customer_bookings(phone_number: str, limit: int = 10):
+    """Get customer booking history."""
+    bookings = get_booking_history(phone_number, limit)
+    return {"phone_number": phone_number, "bookings": bookings, "count": len(bookings)}
+
+
+# ============ Database & Archival Endpoints ============
+
+@app.post("/admin/api/archival/trigger", dependencies=[Depends(require_admin)])
+async def admin_trigger_archival():
+    """Manually trigger end-of-day archival (normally runs automatically)."""
+    from .scheduler import run_daily_archival
+    try:
+        run_daily_archival()
+        return {"status": "archival_triggered", "message": "End-of-day archival started"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Archival failed: {str(e)}")
+
+
+@app.get("/admin/api/database/health", dependencies=[Depends(require_admin)])
+async def admin_database_health():
+    """Check PostgreSQL database connection and schema."""
+    from .archival import get_db_connection, initialize_archive_tables
+    
+    try:
+        conn = get_db_connection()
+        if not conn:
+            return {
+                "status": "not_configured",
+                "message": "DATABASE_URL not set. Archival disabled.",
+                "archival_enabled": False
+            }
+        
+        # Test connection
+        cur = conn.cursor()
+        cur.execute("SELECT version();")
+        db_version = cur.fetchone()[0]
+        cur.close()
+        conn.close()
+        
+        # Initialize tables
+        initialize_archive_tables()
+        
+        return {
+            "status": "connected",
+            "database_version": db_version,
+            "archival_enabled": True,
+            "message": "PostgreSQL connected and ready for archival"
+        }
+    except Exception as e:
+        return {
+            "status": "error",
+            "message": str(e),
+            "archival_enabled": False
+        }
+
+
+@app.get("/admin/api/daily-passengers", dependencies=[Depends(require_admin)])
+async def admin_daily_passengers(date: Optional[str] = None):
+    """Get list of all passengers (name + phone) for a specific day."""
+    from datetime import datetime as dt
+    
+    try:
+        if date:
+            target_date = dt.fromisoformat(date).date()
+        else:
+            target_date = dt.now().date()
+        
+        passengers = get_daily_passengers(target_date)
+        summary = get_daily_passengers_summary(target_date)
+        
+        return {
+            "date": target_date.isoformat(),
+            "passengers": passengers,
+            "summary": summary
+        }
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/admin/api/daily-passengers/csv", dependencies=[Depends(require_admin)])
+async def admin_daily_passengers_csv(date: Optional[str] = None):
+    """Download daily passengers as CSV."""
+    from datetime import datetime as dt
+    from fastapi.responses import StreamingResponse
+    import csv
+    import io
+    
+    try:
+        if date:
+            target_date = dt.fromisoformat(date).date()
+        else:
+            target_date = dt.now().date()
+        
+        passengers = get_daily_passengers(target_date)
+        
+        # Create CSV
+        output = io.StringIO()
+        writer = csv.DictWriter(output, fieldnames=['Name', 'Phone Number'])
+        writer.writeheader()
+        for p in passengers:
+            writer.writerow({
+                'Name': p['customer_name'],
+                'Phone Number': p['phone_number']
+            })
+        
+        # Return as file download
+        output.seek(0)
+        return StreamingResponse(
+            iter([output.getvalue()]),
+            media_type="text/csv",
+            headers={"Content-Disposition": f"attachment; filename=passengers_{target_date}.csv"}
+        )
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 
 @app.get("/webhook")
 async def verify_webhook(request: Request):
