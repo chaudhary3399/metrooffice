@@ -131,32 +131,51 @@ def check_and_send_preride_notifications(admin_phones: List[str]) -> None:
             if service.get("status") not in ["active", "confirmed"]:
                 continue
             
-            service_time_str = service.get("departure_time", "")
+            # Service time is in HH:MM:SS format
+            service_time_str = service.get("service_time", "")
             if not service_time_str:
+                logger.debug(f"Service {service.get('id')} missing service_time")
                 continue
             
-            # Parse service time
+            # Parse service time (handle both HH:MM:SS and HH:MM formats)
             try:
-                h, m = map(int, service_time_str.split(":"))
+                parts = service_time_str.split(":")
+                h = int(parts[0])
+                m = int(parts[1])
                 service_datetime = now.replace(hour=h, minute=m, second=0, microsecond=0)
-            except:
+            except (ValueError, IndexError) as e:
+                logger.debug(f"Could not parse service_time '{service_time_str}': {e}")
                 continue
             
             # Check if service is in the 10-min window
             if not (ten_min_window_start <= service_datetime <= ten_min_window_end):
                 continue
             
+            logger.info(f"Found ride in 10-min window: {service.get('short_name')} at {service_time_str}")
+            
             # Get route and vehicle info
             route_id = service.get("route_id")
             route = get_route(route_id)
             if not route:
+                logger.debug(f"Route {route_id} not found")
                 continue
             
             driver_id = service.get("driver_id")
-            driver = get_driver(driver_id) if driver_id else None
+            if not driver_id:
+                logger.warning(f"Service {service.get('id')} has no driver assigned yet")
+                continue
+                
+            driver = get_driver(driver_id)
+            if not driver:
+                logger.warning(f"Driver {driver_id} not found")
+                continue
             
-            vehicle_id = driver.get("vehicle_id") if driver else None
+            vehicle_id = driver.get("vehicle_id")
             vehicle = get_vehicle(vehicle_id) if vehicle_id else None
+            
+            if not vehicle:
+                logger.warning(f"Vehicle {vehicle_id} not found for driver {driver_id}")
+                continue
             
             # Get passengers
             bookings = service.get("bookings", [])
@@ -168,12 +187,14 @@ def check_and_send_preride_notifications(admin_phones: List[str]) -> None:
                 for b in bookings if b.get("status") == "booked"
             ]
             
-            if not passengers or not driver or not vehicle:
+            if not passengers:
+                logger.debug(f"Service {service.get('id')} has no booked passengers")
                 continue
             
-            # Determine payment type (mixed or single)
-            payment_types = set(b.get("payment_type") for b in bookings if b.get("status") == "booked")
-            payment_type = "mixed" if len(payment_types) > 1 else list(payment_types)[0] if payment_types else "cash"
+            # Determine payment type (mixed or single) based on payment_method
+            payment_methods = set(b.get("payment_method", "cash") for b in bookings if b.get("status") == "booked")
+            payment_type = "mixed" if len(payment_methods) > 1 else list(payment_methods)[0] if payment_methods else "cash"
+            logger.info(f"Payment methods for service: {payment_methods} -> {payment_type}")
             
             vehicle_info = f"{vehicle.get('vehicle_type', 'Car')} - {vehicle.get('number_plate')}"
             pickup_point = route.get("short_name", route.get("name", "Pickup"))

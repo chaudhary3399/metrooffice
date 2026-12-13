@@ -1328,4 +1328,56 @@ async def admin_check_whatsapp():
         logger.error("admin/check-whatsapp failed: %s", exc, exc_info=True)
         return {"status": "error", "error": str(exc)}
 
+
+# ============ Service & Driver Assignment Endpoints ============
+
+@app.put("/admin/api/services/{service_id}/assign-driver/{driver_id}", dependencies=[Depends(require_admin)])
+async def admin_assign_driver_to_service(service_id: int, driver_id: str):
+    """Manually assign a driver to a service."""
+    try:
+        # Get the service and driver
+        service = get_service(service_id)
+        if not service:
+            raise HTTPException(status_code=404, detail=f"Service {service_id} not found")
+        
+        driver = get_driver(driver_id)
+        if not driver:
+            raise HTTPException(status_code=404, detail=f"Driver {driver_id} not found")
+        
+        # Update the service with driver info
+        updates = {
+            "driver_id": driver_id,
+            "driver_name": driver.get("name"),
+            "driver_phone": driver.get("phone"),
+        }
+        updated_service = update_service(service_id, updates)
+        
+        logger.info(f"Assigned driver {driver_id} ({driver.get('name')}) to service {service_id}")
+        return {"status": "assigned", "service": updated_service, "driver": driver}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to assign driver to service: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/admin/api/services/{service_id}/view", dependencies=[Depends(require_admin)])
+async def admin_view_service(service_id: int):
+    """View details of a specific service with all bookings."""
+    try:
+        service = get_service(service_id)
+        if not service:
+            raise HTTPException(status_code=404, detail=f"Service {service_id} not found")
+        
+        manifest = get_service_manifest(service_id)
+        return {
+            "service_id": service_id,
+            "service": service,
+            "manifest": manifest,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
 ### END ###

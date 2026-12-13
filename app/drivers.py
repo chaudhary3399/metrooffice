@@ -85,3 +85,21 @@ def get_drivers_for_route(route_id: str) -> List[Dict]:
     drivers = get_all_drivers()
     # In real setup, could have route_id in driver data
     return [d for d in drivers if d.get("is_active")]
+
+
+def get_best_available_driver() -> Optional[Dict]:
+    """Get the best available active driver (least rides assigned).
+    
+    This is used for auto-assignment when a booking is made.
+    Returns the active driver with the fewest total_rides.
+    """
+    drivers = get_all_drivers()
+    active_drivers = [d for d in drivers if d.get("is_active") and d.get("vehicle_id")]
+    
+    if not active_drivers:
+        return None
+    
+    # Sort by total_rides (ascending) and return the first one
+    best_driver = min(active_drivers, key=lambda d: d.get("total_rides", 0))
+    logger.info(f"Selected driver for auto-assignment: {best_driver.get('name')} (ID: {best_driver.get('driver_id')})")
+    return best_driver

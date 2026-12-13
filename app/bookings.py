@@ -30,6 +30,7 @@ from .data_model import (
 )
 from .whatsapp import send_text
 from .git_utils import commit_routes_change
+from .drivers import get_best_available_driver
 
 logger = logging.getLogger(__name__)
 BUSINESS_TIMEZONE = ZoneInfo("Asia/Kolkata")
@@ -708,6 +709,16 @@ def book_seats(
             bookings.append(booking.to_dict())
 
         state["bookings"] = bookings
+        
+        # Auto-assign driver if not already assigned
+        if not state.get("driver_id"):
+            best_driver = get_best_available_driver()
+            if best_driver:
+                state["driver_id"] = best_driver.get("driver_id")
+                state["driver_name"] = best_driver.get("name")
+                state["driver_phone"] = best_driver.get("phone")
+                logger.info(f"Auto-assigned driver {best_driver.get('name')} to service {route_service_id}")
+        
         _write_json_atomic(_service_state_path(route_service_id), state)
 
     total_amount = float(fare_per_seat if fare_per_seat is not None else service.get("price") or 0) * len(selected)
