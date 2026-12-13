@@ -5,7 +5,7 @@ from threading import Thread, Event
 from time import sleep
 from zoneinfo import ZoneInfo
 
-from .config import ADMIN_USERNAME, SERVICE_END_HOUR
+from .config import ADMIN_USERNAME, BOOKING_STORAGE, SERVICE_END_HOUR
 from .notifications import check_and_send_preride_notifications
 from .archival import archive_bookings, initialize_archive_tables
 from .bookings import list_services_for_date
@@ -53,7 +53,7 @@ def _notification_loop(admin_phones: list):
             
             # Check if it's time for end-of-day archival (after SERVICE_END_HOUR)
             # Run only once per day to avoid duplicates
-            if now.hour >= SERVICE_END_HOUR and _last_archival_date != now.date():
+            if BOOKING_STORAGE != "postgres" and now.hour >= SERVICE_END_HOUR and _last_archival_date != now.date():
                 logger.info(f"Running end-of-day archival for {now.date()}")
                 run_daily_archival()
                 _last_archival_date = now.date()

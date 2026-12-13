@@ -3,7 +3,7 @@ import json
 import logging
 from pathlib import Path
 from typing import Dict, List, Optional
-from .config import DATA_DIR
+from .config import BOOKING_STORAGE, DATA_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +19,9 @@ def _ensure_drivers_file() -> None:
 
 def get_all_drivers() -> List[Dict]:
     """Get all drivers."""
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import get_all_drivers as get_postgres_drivers
+        return get_postgres_drivers()
     _ensure_drivers_file()
     with open(DRIVERS_FILE, "r") as f:
         drivers_dict = json.load(f)
@@ -27,6 +30,9 @@ def get_all_drivers() -> List[Dict]:
 
 def get_driver(driver_id: str) -> Optional[Dict]:
     """Get driver by ID."""
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import get_driver as get_postgres_driver
+        return get_postgres_driver(driver_id)
     _ensure_drivers_file()
     with open(DRIVERS_FILE, "r") as f:
         drivers_dict = json.load(f)
@@ -35,6 +41,9 @@ def get_driver(driver_id: str) -> Optional[Dict]:
 
 def add_driver(driver_id: str, name: str, phone: str, vehicle_id: Optional[str] = None) -> Dict:
     """Add a new driver."""
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import add_driver as add_postgres_driver
+        return add_postgres_driver(driver_id, name, phone, vehicle_id)
     _ensure_drivers_file()
     with open(DRIVERS_FILE, "r") as f:
         drivers_dict = json.load(f)
@@ -59,6 +68,9 @@ def add_driver(driver_id: str, name: str, phone: str, vehicle_id: Optional[str] 
 
 def update_driver(driver_id: str, **updates) -> Optional[Dict]:
     """Update driver details."""
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import update_driver as update_postgres_driver
+        return update_postgres_driver(driver_id, **updates)
     _ensure_drivers_file()
     with open(DRIVERS_FILE, "r") as f:
         drivers_dict = json.load(f)
@@ -77,6 +89,9 @@ def update_driver(driver_id: str, **updates) -> Optional[Dict]:
 
 def assign_vehicle_to_driver(driver_id: str, vehicle_id: str) -> Dict:
     """Assign vehicle to driver."""
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import assign_vehicle_to_driver as assign_postgres_vehicle
+        return assign_postgres_vehicle(driver_id, vehicle_id)
     return update_driver(driver_id, vehicle_id=vehicle_id)
 
 
@@ -93,6 +108,9 @@ def get_best_available_driver() -> Optional[Dict]:
     This is used for auto-assignment when a booking is made.
     Returns the active driver with the fewest total_rides.
     """
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import get_best_available_driver as get_postgres_driver
+        return get_postgres_driver()
     drivers = get_all_drivers()
     active_drivers = [d for d in drivers if d.get("is_active") and d.get("vehicle_id")]
     

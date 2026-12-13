@@ -44,6 +44,8 @@ from .bookings import (
 from .config import (
     ADMIN_PASSWORD,
     ADMIN_USERNAME,
+    ADMIN_NOTIFICATION_PHONES,
+    BOOKING_STORAGE,
     BUSINESS_NAME,
     CASH_FARE_RUPEES,
     ONLINE_DISCOUNT_PERCENT,
@@ -121,15 +123,35 @@ async def startup_event() -> None:
     except Exception:
         logger.exception("Could not pull latest route configuration")
 
+    if BOOKING_STORAGE == "postgres":
+        from .db import connection
+        with connection() as conn, conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM public.schema_migrations WHERE version='002_configured_operational_defaults'")
+            if cur.fetchone() is None:
+                raise RuntimeError("PostgreSQL operational migrations 001 and 002 have not been applied")
     seed_today_services()
     try:
         initialize_archive_tables()
     except Exception:
         logger.exception("Could not initialize archival tables")
 
-    admin_phones = [WHATSAPP_CONTACT_NUMBER] if WHATSAPP_CONTACT_NUMBER else []
+    admin_phones = list(ADMIN_NOTIFICATION_PHONES)
+    if not admin_phones and WHATSAPP_CONTACT_NUMBER:
+        admin_phones = [WHATSAPP_CONTACT_NUMBER]
+    if BOOKING_STORAGE == "postgres":
+        try:
+            from .postgres_store import get_admin_notification_phones
+            admin_phones = get_admin_notification_phones() or admin_phones
+        except Exception:
+            logger.exception("Could not load PostgreSQL admin notification recipients")
     start_notification_scheduler(admin_phones)
-    logger.info("Startup complete. File-backed booking mode is active.")
+    logger.info("Startup complete. Operational storage mode: %s", BOOKING_STORAGE)
+
+
+@app.on_event("shutdown")
+async def shutdown_event() -> None:
+    from .db import close_pool
+    close_pool()
 
 latest_event = {}
 debug_info = {

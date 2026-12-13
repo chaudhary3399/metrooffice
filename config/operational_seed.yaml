@@ -1,0 +1,54 @@
+# Initial PostgreSQL test dataset. Edit these values before running the guarded reset script.
+# For personal numbers, set the referenced environment variable locally; never commit secrets.
+timezone: Asia/Kolkata
+service_date: today
+admin_notification_phone_env: TEST_DRIVER_PHONE
+admin_notification_display_name: Test Admin
+active_flag: true
+service_status: active
+available_seat_status: available
+routes:
+  - route_id: botanical_oxygen
+    name: Botanical Metro to Oxygen Park
+    short_name: Botanical Metro -> Oxygen Park
+    cash_price: 99
+    online_price: 10
+    total_seats: 4
+    service_start_time: '07:00'
+    service_end_time: '21:00'
+    frequency_minutes: 60
+    driver_code: D001
+    active: true
+  - route_id: oxygen_botanical
+    name: Oxygen Park to Botanical Metro
+    short_name: Oxygen Park -> Botanical Metro
+    cash_price: 99
+    online_price: 10
+    total_seats: 4
+    service_start_time: '07:00'
+    service_end_time: '21:00'
+    frequency_minutes: 60
+    driver_code: D002
+    active: true
+vehicles:
+  - vehicle_code: V001
+    vehicle_type: sedan
+    vehicle_number: TEST-VEH-001
+    total_seats: 4
+    is_active: true
+  - vehicle_code: V002
+    vehicle_type: hatchback
+    vehicle_number: TEST-VEH-002
+    total_seats: 4
+    is_active: true
+drivers:
+  - driver_code: D001
+    name: Rahul Test Driver
+    phone_env: TEST_DRIVER_PHONE
+    vehicle_code: V001
+    is_active: true
+  - driver_code: D002
+    name: Sample Driver Two
+    phone: '919000000002'
+    vehicle_code: V002
+    is_active: true

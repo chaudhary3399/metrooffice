@@ -3,7 +3,7 @@ import logging
 from datetime import datetime, date
 from typing import List, Dict, Optional
 
-from .config import DATABASE_URL
+from .config import BOOKING_STORAGE, DATABASE_URL
 
 logger = logging.getLogger(__name__)
 
@@ -183,6 +183,9 @@ def archive_daily_summary(date_archived: date, summary: Dict) -> bool:
 
 
 def get_booking_history(phone_number: str, limit: int = 10) -> List[Dict]:
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import get_booking_history as get_postgres_history
+        return get_postgres_history(phone_number, limit)
     """Get booking history for a customer from archive."""
     if not HAS_PSYCOPG2:
         return []
@@ -223,6 +226,9 @@ def get_booking_history(phone_number: str, limit: int = 10) -> List[Dict]:
 
 
 def get_customer_stats(phone_number: str) -> Optional[Dict]:
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import get_customer_stats as get_postgres_stats
+        return get_postgres_stats(phone_number)
     """Get customer statistics from booking archive."""
     if not HAS_PSYCOPG2:
         return None

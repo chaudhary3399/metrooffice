@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 import fcntl
 import yaml
 
-from .config import DATA_DIR, ROUTES_FILE, SEAT_DIR, BOOKINGS_FILE, CUSTOMERS_FILE, SERVICE_END_HOUR, SERVICE_START_HOUR, ONLINE_DISCOUNT_PERCENT, ONLINE_FARE_RUPEES
+from .config import BOOKING_STORAGE, DATA_DIR, ROUTES_FILE, SEAT_DIR, BOOKINGS_FILE, CUSTOMERS_FILE, SERVICE_END_HOUR, SERVICE_START_HOUR, ONLINE_DISCOUNT_PERCENT, ONLINE_FARE_RUPEES
 from .data_model import (
     BookingRecord,
     ServiceState,
@@ -113,6 +113,9 @@ def normalize_phone_number(phone: str) -> str:
 
 
 def _load_default_routes() -> List[Dict]:
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import get_routes as get_postgres_routes
+        return get_postgres_routes()
     # Load from routes.yaml (git-persisted source of truth)
     if not ROUTES_FILE.exists():
         routes = DEFAULT_ROUTES
@@ -135,6 +138,10 @@ def _load_default_routes() -> List[Dict]:
 
 
 def _save_routes(routes: List[Dict]) -> None:
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import save_routes
+        save_routes(routes)
+        return
     # Write routes back to routes.yaml (git-persisted)
     output = {"routes": routes}
     temp_path = ROUTES_FILE.with_name(f".{ROUTES_FILE.name}.{os.getpid()}.{get_ident()}.tmp")
@@ -296,6 +303,10 @@ def seed_services_for_date(target_date: Optional[date] = None) -> None:
     """Create scheduled service files for a date from the YAML config."""
     target_date = target_date or local_today()
     routes = _load_default_routes()
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import seed_services_for_date as seed_postgres_services
+        seed_postgres_services(target_date, routes, _service_hours_for_route)
+        return
     for route in routes:
         route_id = route.get("id")
         if not route_id:
@@ -318,6 +329,9 @@ def seed_today_services() -> None:
 
 
 def get_routes() -> List[Dict]:
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import get_routes as get_postgres_routes
+        return get_postgres_routes()
     routes = _load_default_routes()
     normalized = []
     for route in routes:
@@ -346,6 +360,9 @@ def get_routes() -> List[Dict]:
 
 
 def get_route(route_id: str) -> Optional[Dict]:
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import get_route as get_postgres_route
+        return get_postgres_route(route_id)
     for route in get_routes():
         if route.get("route_id") == route_id:
             return route
@@ -353,6 +370,9 @@ def get_route(route_id: str) -> Optional[Dict]:
 
 
 def get_route_services(route_id: str) -> List[Dict]:
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import get_route_services as get_postgres_route_services
+        return get_postgres_route_services(route_id, local_today())
     route = next((item for item in _load_default_routes() if str(item.get("id") or item.get("route_id")) == str(route_id)), None)
     if route is None:
         return []
@@ -394,7 +414,11 @@ def create_route(route_data: Dict) -> Dict:
     start, end = _route_time_bounds(route)
     if start > end:
         raise ValueError("Service start time must not be after the end time")
-    _save_routes([*routes, route])
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import create_route as create_postgres_route
+        create_postgres_route(route)
+    else:
+        _save_routes([*routes, route])
     return next(item for item in get_routes() if item["route_id"] == route_id)
 
 
@@ -435,6 +459,9 @@ def update_route(route_id: str, updates: Dict) -> Dict:
     start, end = _route_time_bounds(changed)
     if start > end:
         raise ValueError("Service start time must not be after the end time")
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import update_route as update_postgres_route
+        return update_postgres_route(route_id, changed | {"route_id": route_id})
     # Validate the generated recurrence before persisting any route changes.
     generated_times = set(_service_times_for_route(changed))
     requested_capacity = int(changed.get("total_seats") or 4)
@@ -481,6 +508,10 @@ def add_route_departure(route_id: str, target_date: date, departure: time) -> Di
     configured_times = sorted(set(_service_times_for_route(route) + [departure]))
     route["service_times"] = [value.strftime("%H:%M") for value in configured_times]
     route.pop("service_hours", None)
+    if BOOKING_STORAGE == "postgres":
+        _save_routes(routes)
+        from .postgres_store import add_route_departure as add_postgres_departure
+        return add_postgres_departure(route_id, target_date, departure, route, int(route.get("total_seats") or 4))
     _save_routes(routes)
     service_id = _service_id_for(route_id, target_date, departure)
     cash_price = float(route.get("cash_price", route.get("price", 0)))
@@ -494,6 +525,9 @@ def add_route_departure(route_id: str, target_date: date, departure: time) -> Di
 
 
 def set_service_status(route_service_id: int, status: str) -> Dict:
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import set_service_status as set_postgres_service_status
+        return set_postgres_service_status(route_service_id, status)
     if status not in {"active", "inactive", "cancelled"}:
         raise ValueError("Status must be active, inactive, or cancelled")
     with _service_lock(route_service_id):
@@ -512,6 +546,9 @@ def set_service_status(route_service_id: int, status: str) -> Dict:
 
 def list_services_for_date(target_date: date) -> List[Dict]:
     """Return persisted services for one date, including operator-edited rides."""
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import list_services_for_date as list_postgres_services
+        return list_postgres_services(target_date)
     _ensure_data_dir()
     services = []
     for path in sorted(SEAT_DIR.glob("service_*.json")):
@@ -545,6 +582,9 @@ def list_services_for_date(target_date: date) -> List[Dict]:
 
 
 def get_service(route_service_id: int) -> Optional[Dict]:
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import get_service as get_postgres_service
+        return get_postgres_service(route_service_id)
     path = _service_state_path(route_service_id)
     if not path.exists():
         return None
@@ -594,6 +634,10 @@ def get_service(route_service_id: int) -> Optional[Dict]:
 
 
 def save_customer(phone_number: str, customer_name: Optional[str] = None) -> None:
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import save_customer as save_postgres_customer
+        save_postgres_customer(phone_number, customer_name)
+        return
     with _customer_store_lock:
         data = _load_customer_store()
         customer = CustomerRecord(
@@ -617,6 +661,9 @@ def _read_service_state(service_id: int) -> Optional[Dict]:
 
 
 def available_seats(route_service_id: int) -> List[int]:
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import available_seats as postgres_available_seats
+        return postgres_available_seats(route_service_id)
     service = get_service(route_service_id)
     if not service or service["status"] != "active":
         return []
@@ -636,6 +683,9 @@ def update_booking_passenger_details(
     new_phone: str,
     new_name: Optional[str] = None,
 ) -> bool:
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import update_booking_passenger_details as update_postgres_passenger
+        return update_postgres_passenger(route_service_id, seat_numbers, original_phone, new_phone, new_name)
     if not seat_numbers:
         return False
 
@@ -666,6 +716,9 @@ def book_seats(
     fare_per_seat: Optional[int] = None,
     payment_method: str = "cash",
 ) -> tuple[bool, list[int], float]:
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import book_seats as book_postgres_seats
+        return book_postgres_seats(route_service_id, seat_count, phone_number, customer_name, fare_per_seat, payment_method)
     service = get_service(route_service_id)
     if not service or service["status"] != "active":
         return False, [], 0
@@ -728,6 +781,9 @@ def book_seats(
 
 def get_service_manifest(route_service_id: int) -> Optional[Dict]:
     """Return passenger and payment rows plus cash totals for an operational manifest."""
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import get_service_manifest as get_postgres_manifest
+        return get_postgres_manifest(route_service_id)
     service = get_service(route_service_id)
     state = _read_service_state(route_service_id)
     if service is None or state is None:
@@ -756,6 +812,9 @@ def get_service_manifest(route_service_id: int) -> Optional[Dict]:
 
 def mark_preride_notification_sent(route_service_id: int, sent_at: str) -> bool:
     """Persist a successful pre-ride notification marker to prevent duplicate sends."""
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import mark_preride_notification_sent as mark_postgres_notification
+        return mark_postgres_notification(route_service_id, sent_at)
     with _service_lock(route_service_id):
         state = _read_service_state(route_service_id)
         if state is None:
@@ -767,6 +826,9 @@ def mark_preride_notification_sent(route_service_id: int, sent_at: str) -> bool:
 
 def update_service(route_service_id: int, updates: Dict) -> Dict:
     """Update an individual ride without changing its stable service ID."""
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import update_service as update_postgres_service
+        return update_postgres_service(route_service_id, updates)
     with _service_lock(route_service_id):
         state = _read_service_state(route_service_id)
         if state is None:
@@ -829,6 +891,9 @@ def update_service(route_service_id: int, updates: Dict) -> Dict:
 
 def cancel_service(route_service_id: int) -> tuple[Dict, List[str]]:
     """Cancel a ride and return unique booked passenger numbers for notification."""
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import cancel_service as cancel_postgres_service
+        return cancel_postgres_service(route_service_id)
     with _service_lock(route_service_id):
         state = _read_service_state(route_service_id)
         if state is None:
@@ -844,6 +909,9 @@ def cancel_service(route_service_id: int) -> tuple[Dict, List[str]]:
 
 def mark_cash_collected(route_service_id: int, seat_number: int) -> bool:
     """Mark a cash fare collected for one booked seat."""
+    if BOOKING_STORAGE == "postgres":
+        from .postgres_store import mark_cash_collected as mark_postgres_cash
+        return mark_postgres_cash(route_service_id, seat_number)
     with _service_lock(route_service_id):
         state = _read_service_state(route_service_id)
         if state is None:
