@@ -1,0 +1,24 @@
+services:
+  - type: static_site
+    name: metrooffice-website
+    staticPublishPath: ./site
+    buildCommand: ""
+    pullRequestPreviewsEnabled: false
+    headers:
+      - path: "/*"
+        name: X-Content-Type-Options
+        value: nosniff
+  - type: web
+    name: metrooffice-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: ADMIN_USERNAME
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
